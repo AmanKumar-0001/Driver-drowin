@@ -19,12 +19,13 @@ env/
 data/
 logs/
 *.csv
+config/calibration.json
 
 # Model weights (only commit metadata JSONs, weights are generated or downloaded)
-models/*.pt
-models/*.pth
-models/*.bin
-models/*.onnx
+*.pt
+*.pth
+*.bin
+*.onnx
 
 # Saved frames debug directory
 saved_frames/

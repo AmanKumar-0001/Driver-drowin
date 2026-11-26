@@ -115,6 +115,27 @@ class LoggingConfig:
 
 
 @dataclass
+class PhoneConfig:
+    """Phone distraction detection configuration."""
+
+    enabled: bool = True
+    model_path: str = "models/yolov8n.pt"
+    confidence_threshold: float = 0.40
+    min_duration_sec: float = 1.0
+    inference_interval: int = 3
+
+
+@dataclass
+class FlashConfig:
+    """Visual flashing screen warning configuration."""
+
+    enabled: bool = True
+    flash_rate_hz: float = 2.0
+    opacity: float = 0.40
+    border_thickness: int = 20
+
+
+@dataclass
 class AppConfig:
     """Root configuration holding all sub-configurations."""
 
@@ -126,6 +147,8 @@ class AppConfig:
     alarm: AlarmConfig = field(default_factory=AlarmConfig)
     calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
+    phone: PhoneConfig = field(default_factory=PhoneConfig)
+    flash: FlashConfig = field(default_factory=FlashConfig)
 
 
 def validate_config(cfg: AppConfig) -> None:
@@ -214,6 +237,22 @@ def validate_config(cfg: AppConfig) -> None:
     if cfg.alarm.max_continuous_alarm_sec <= 0.0:
         raise ValueError("max_continuous_alarm_sec must be positive")
 
+    # Phone validation
+    if not (0.0 < cfg.phone.confidence_threshold <= 1.0):
+        raise ValueError("phone confidence_threshold must be in (0.0, 1.0]")
+    if cfg.phone.min_duration_sec < 0.0:
+        raise ValueError("phone min_duration_sec must be non-negative")
+    if cfg.phone.inference_interval < 1:
+        raise ValueError("phone inference_interval must be >= 1")
+
+    # Flash validation
+    if not (0.5 <= cfg.flash.flash_rate_hz <= 3.0):
+        raise ValueError("flash_rate_hz must be in [0.5, 3.0]")
+    if not (0.1 <= cfg.flash.opacity <= 0.9):
+        raise ValueError("flash opacity must be in [0.1, 0.9]")
+    if cfg.flash.border_thickness < 1:
+        raise ValueError("flash border_thickness must be >= 1")
+
 
 def _dict_to_dataclass(cls: Any, data: dict[str, Any]) -> Any:
     """Helper to instantiate a dataclass from a dictionary ignoring extra keys."""
@@ -255,6 +294,8 @@ def load_config(
         alarm=_dict_to_dataclass(AlarmConfig, raw_dict.get("alarm", {})),
         calibration=_dict_to_dataclass(CalibrationConfig, raw_dict.get("calibration", {})),
         logging=_dict_to_dataclass(LoggingConfig, raw_dict.get("logging", {})),
+        phone=_dict_to_dataclass(PhoneConfig, raw_dict.get("phone", {})),
+        flash=_dict_to_dataclass(FlashConfig, raw_dict.get("flash", {})),
     )
 
     # Merge calibration file if present

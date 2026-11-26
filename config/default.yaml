@@ -116,3 +116,25 @@ logging:
   # Graphical user interface enabled (set to false for headless benchmarking via --no-display)
   show_display: true
 
+
+phone:
+  # Enable real-time phone use object detection
+  enabled: true
+  # YOLO model weights path
+  model_path: "models/yolov8n.pt"
+  # Confidence threshold for detecting cell phone [0.0, 1.0]
+  confidence_threshold: 0.40
+  # Minimum sustained detection duration in seconds to trigger distraction alarm
+  min_duration_sec: 1.0
+  # Run object detector every N frames to conserve CPU FPS budget
+  inference_interval: 3
+
+flash:
+  # Enable flashing screen visual warning when an alert is active
+  enabled: true
+  # Flashing rate in Hertz (flashes per second, typically 2.0, max 3.0)
+  flash_rate_hz: 2.0
+  # Semi-transparent overlay opacity ratio [0.1, 0.9]
+  opacity: 0.40
+  # Warning perimeter border thickness in pixels
+  border_thickness: 20

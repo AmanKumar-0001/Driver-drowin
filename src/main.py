@@ -24,7 +24,8 @@ from src.head_pose import estimate_head_pose
 from src.inference import EyeStatePredictor, crop_eye_region
 from src.landmarks import FaceLandmarkDetector
 from src.logger import SessionLogger
-from src.overlay import draw_hud
+from src.overlay import draw_hud, get_logs_button_rect
+from src.phone_detector import PhoneDetector
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -167,6 +168,14 @@ def run_system(args: argparse.Namespace) -> None:
         EyeStatePredictor(model_path=cfg.model.model_path) if cfg.model.cnn_enabled else None
     )
 
+    phone_detector = PhoneDetector(
+        model_path=cfg.phone.model_path,
+        confidence_threshold=cfg.phone.confidence_threshold,
+        min_duration_sec=cfg.phone.min_duration_sec,
+        inference_interval=cfg.phone.inference_interval,
+        enabled=cfg.phone.enabled,
+    )
+
     # 3. Open Video Source
     if not camera.open():
         logger.critical("Could not open camera device. Triggering audible fail-safe alarm.")
@@ -197,8 +206,26 @@ def run_system(args: argparse.Namespace) -> None:
     frame_counter = 0
 
     fps_rolling = 30.0
+    show_logs = False  # Hidden by default; toggleable via 'L' key or top-bar button
+    flash_enabled = cfg.flash.enabled  # Toggleable via 'F' key
+    window_name = "Driver Drowsiness & Distraction Warning System"
+    current_frame_width = cfg.camera.frame_width
 
-    logger.info("Entering real-time monitoring loop. Press 'q' to quit, 'm' to mute.")
+    def on_mouse(event: int, x: int, y: int, flags: int, param: object) -> None:
+        nonlocal show_logs
+        if event == cv2.EVENT_LBUTTONDOWN:
+            bx1, by1, bx2, by2 = get_logs_button_rect(current_frame_width)
+            if bx1 <= x <= bx2 and by1 <= y <= by2:
+                show_logs = not show_logs
+                logger.info("HUD telemetry logs toggled via button click: %s", show_logs)
+
+    if cfg.logging.show_display:
+        cv2.namedWindow(window_name, cv2.WINDOW_AUTOSIZE)
+        cv2.setMouseCallback(window_name, on_mouse)
+
+    logger.info(
+        "Entering real-time monitoring loop. Press 'q' to quit, 'm' to mute, 'l' to toggle logs, 'f' to toggle flash."
+    )
 
     try:
         while True:
@@ -268,8 +295,35 @@ def run_system(args: argparse.Namespace) -> None:
                 timestamp=loop_start_t,
             )
 
+            # Compute face bounding box for phone proximity evaluation
+            face_bbox: tuple[int, int, int, int] | None = None
+            if face_detected and landmarks is not None:
+                h_f, w_f = frame.shape[:2]
+                xs = [p[0] * w_f if p[0] <= 1.0 else p[0] for p in landmarks]
+                ys = [p[1] * h_f if p[1] <= 1.0 else p[1] for p in landmarks]
+                face_bbox = (int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys)))
+
+            # Phone detection inference and temporal tracking
+            phone_res = phone_detector.detect(
+                frame=frame,
+                frame_counter=frame_counter,
+                timestamp=loop_start_t,
+                head_pitch=pitch,
+                face_bbox=face_bbox,
+            )
+
+            # Determine effective alert state and hazard explanation
+            effective_state = decision.state
+            effective_hazard_reason = decision.active_hazard_reason
+            if phone_res.alert_active:
+                if effective_state == SystemState.ALERT:
+                    effective_state = SystemState.DISTRACTED
+                    effective_hazard_reason = "PHONE DETECTED"
+                else:
+                    effective_hazard_reason = f"PHONE DETECTED | {effective_hazard_reason}"
+
             # Update Auditory Alarm
-            alarm_dispatched = alarm_mgr.update(decision.state, timestamp=loop_start_t)
+            alarm_dispatched = alarm_mgr.update(effective_state, timestamp=loop_start_t)
 
             # Measure Loop FPS
             dt = time.time() - last_loop_t
@@ -280,7 +334,7 @@ def run_system(args: argparse.Namespace) -> None:
             # Session Logging
             session_logger.log_frame(
                 elapsed_sec=elapsed_sec,
-                state=decision.state.value,
+                state=effective_state.value,
                 face_detected=face_detected,
                 ear=ear,
                 mar=mar,
@@ -289,7 +343,7 @@ def run_system(args: argparse.Namespace) -> None:
                 pitch=pitch,
                 eye_closed_fused=decision.eye_closed_fused,
                 fps=fps_rolling,
-                hazard_reason=decision.active_hazard_reason,
+                hazard_reason=effective_hazard_reason,
                 cnn_closed_prob=cached_cnn_prob,
                 model_ear_disagreement=decision.model_ear_disagreement,
                 alarm_dispatched=alarm_dispatched,
@@ -313,10 +367,11 @@ def run_system(args: argparse.Namespace) -> None:
 
             # Render Overlay and Handle Window Events
             if cfg.logging.show_display:
+                current_frame_width = frame.shape[1]
                 calib_p = calibrator.progress if (is_calibrating and calibrator) else 0.0
                 hud_frame = draw_hud(
                     frame=frame,
-                    state=decision.state,
+                    state=effective_state,
                     ear=ear,
                     ear_threshold=fsm.ear_threshold,
                     mar=mar,
@@ -328,19 +383,31 @@ def run_system(args: argparse.Namespace) -> None:
                     fps=fps_rolling,
                     elapsed_sec=elapsed_sec,
                     debounce_progress=decision.debounce_progress,
-                    hazard_reason=decision.active_hazard_reason,
+                    hazard_reason=effective_hazard_reason,
                     cnn_closed_prob=cached_cnn_prob,
                     is_muted=alarm_mgr.muted,
                     is_calibrating=is_calibrating,
                     calib_progress=calib_p,
                     landmarks=landmarks,
+                    show_logs=show_logs,
+                    flash_enabled=flash_enabled,
+                    flash_rate_hz=cfg.flash.flash_rate_hz,
+                    phone_box=phone_res.box,
+                    phone_conf=phone_res.confidence,
+                    phone_alert=phone_res.alert_active,
                 )
-                cv2.imshow("Driver Drowsiness & Distraction Warning System", hud_frame)
+                cv2.imshow(window_name, hud_frame)
 
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):  # 'q' or ESC
                     logger.info("Quit command received.")
                     break
+                elif key in (ord("l"), ord("L")):
+                    show_logs = not show_logs
+                    logger.info("HUD telemetry logs toggled via 'L' key: %s", show_logs)
+                elif key in (ord("f"), ord("F")):
+                    flash_enabled = not flash_enabled
+                    logger.info("Visual flash warning toggled via 'F' key: %s", flash_enabled)
                 elif key == ord("m"):
                     is_muted = alarm_mgr.toggle_mute()
                     logger.info("Audio mute toggled: %s", is_muted)
